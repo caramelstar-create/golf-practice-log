@@ -1,12 +1,10 @@
 // ===== 練習ログ機能 =====
-// 既存の onOpen() がある場合は、以下のメニュー追加部分をその中に組み込んでください
-
-function onOpen() {
-  SpreadsheetApp.getUi()
-    .createMenu('練習ログ')
-    .addItem('練習を記録する', 'showPracticeLogDialog')
-    .addToUi();
-}
+// 既存の onOpen() に以下の3行を追記してください：
+//
+//   SpreadsheetApp.getUi()
+//     .createMenu('練習ログ')
+//     .addItem('練習を記録する', 'showPracticeLogDialog')
+//     .addToUi();
 
 function getPracticeLogSheet_() {
   const ss = SpreadsheetApp.getActiveSpreadsheet();
