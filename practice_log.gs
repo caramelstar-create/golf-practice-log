@@ -1,27 +1,37 @@
 // ===== 練習ログ機能 =====
-// 既存の onOpen() に以下の3行を追記してください：
+// 既存の onOpen() に以下を追記してください：
 //
-//   SpreadsheetApp.getUi()
-//     .createMenu('練習ログ')
-//     .addItem('練習を記録する', 'showPracticeLogDialog')
-//     .addToUi();
+//   .addSeparator()
+//   .addItem('練習を記録する', 'showPracticeLogDialog')
+//   .addItem('課題別傾向を表示', 'showPracticeVsRoundAnalysis')
 
 function getPracticeLogSheet_() {
   const ss = SpreadsheetApp.getActiveSpreadsheet();
   let sheet = ss.getSheetByName('練習ログ');
   if (!sheet) {
     sheet = ss.insertSheet('練習ログ');
-    const header = sheet.getRange(1, 1, 1, 5);
-    header.setValues([['日付', '練習項目', '球数', '感触', 'メモ']]);
+    const headers = ['日付', '練習内容', '対象課題', '球数', '感触', 'メモ'];
+    const header = sheet.getRange(1, 1, 1, headers.length);
+    header.setValues([headers]);
     header.setFontWeight('bold');
     header.setBackground('#4a86e8');
     header.setFontColor('#ffffff');
     sheet.setFrozenRows(1);
     sheet.setColumnWidth(1, 100);
     sheet.setColumnWidth(2, 180);
-    sheet.setColumnWidth(3, 60);
-    sheet.setColumnWidth(4, 80);
-    sheet.setColumnWidth(5, 260);
+    sheet.setColumnWidth(3, 130);
+    sheet.setColumnWidth(4, 60);
+    sheet.setColumnWidth(5, 80);
+    sheet.setColumnWidth(6, 260);
+  } else {
+    // 旧5列シートに「対象課題」列がなければ3列目に挿入して移行
+    const existingHeaders = sheet.getRange(1, 1, 1, sheet.getLastColumn()).getValues()[0];
+    if (existingHeaders.indexOf('対象課題') === -1) {
+      sheet.insertColumnAfter(2);
+      sheet.getRange(1, 3).setValue('対象課題')
+        .setFontWeight('bold').setBackground('#4a86e8').setFontColor('#ffffff');
+      sheet.setColumnWidth(3, 130);
+    }
   }
   return sheet;
 }
@@ -57,7 +67,7 @@ function showPracticeLogDialog() {
   <label>日付</label>
   <input type="date" id="date" />
 
-  <label>練習項目</label>
+  <label>練習内容</label>
   <select id="item">
     <option>ドライバー</option>
     <option>7番アイアン（ヘッドカバードリル）</option>
@@ -71,6 +81,18 @@ function showPracticeLogDialog() {
     <option>ラウンド想定練習</option>
     <option>自宅パター練習</option>
     <option>自宅素振り</option>
+    <option>その他</option>
+  </select>
+
+  <label>対象課題</label>
+  <select id="target">
+    <option>58度ウェッジ安定性</option>
+    <option>7番アイアン精度</option>
+    <option>ドライバー方向性</option>
+    <option>パット距離感</option>
+    <option>バンカー脱出</option>
+    <option>アプローチ(52度)</option>
+    <option>前半安定スタート</option>
     <option>その他</option>
   </select>
 
@@ -104,11 +126,12 @@ function showPracticeLogDialog() {
       if (!balls || balls <= 0) { showStatus('球数を入力してください', 'red'); return; }
 
       var data = {
-        date:  date,
-        item:  document.getElementById('item').value,
-        balls: parseInt(balls, 10),
-        feel:  document.getElementById('feel').value,
-        memo:  document.getElementById('memo').value
+        date:   date,
+        item:   document.getElementById('item').value,
+        target: document.getElementById('target').value,
+        balls:  parseInt(balls, 10),
+        feel:   document.getElementById('feel').value,
+        memo:   document.getElementById('memo').value
       };
 
       document.querySelector('.btn-save').disabled = true;
@@ -134,7 +157,7 @@ function showPracticeLogDialog() {
   </script>
 </body>
 </html>
-`).setWidth(380).setHeight(530);
+`).setWidth(380).setHeight(600);
   SpreadsheetApp.getUi().showModalDialog(html, '練習ログを記録');
 }
 
@@ -143,6 +166,7 @@ function savePracticeLog(data) {
   sheet.appendRow([
     data.date,
     data.item,
+    data.target || '',
     data.balls,
     data.feel,
     data.memo || ''

@@ -9,6 +9,7 @@ function onOpen() {
     .addItem('週間メニュー生成', 'generateWeeklyPracticeMenu')
     .addSeparator()
     .addItem('練習を記録する', 'showPracticeLogDialog')
+    .addItem('課題別傾向を表示', 'showPracticeVsRoundAnalysis')
     .addToUi();
 }
 
@@ -25,8 +26,10 @@ function openWebApp() {
 function setupSystem() {
   var ss = SpreadsheetApp.getActiveSpreadsheet();
   createSheetIfNeeded_(ss, 'ラウンド記録', [
-    'ID','日付','コース名','スコア','フロント','バック','フェアウェイ率%','GIR%','パット数','備考'
+    'ID','日付','コース名','スコア','フロント','バック','フェアウェイ率%','GIR%','パット数','備考',
+    '58度評価','7番アイアン評価','前半安定度'
   ]);
+  migrateRoundSheet_(ss);
   createSheetIfNeeded_(ss, 'ホール詳細', [
     'ラウンドID','ホール','パー','スコア','パット','FW','GIR','備考'
   ]);
@@ -43,6 +46,19 @@ function setupSystem() {
     ss.insertSheet('練習メニュー');
   }
   Logger.log('セットアップ完了！全シートを初期化しました。');
+}
+
+function migrateRoundSheet_(ss) {
+  var sheet = ss.getSheetByName('ラウンド記録');
+  if (!sheet) return;
+  var existingHeaders = sheet.getRange(1, 1, 1, sheet.getLastColumn()).getValues()[0];
+  ['58度評価', '7番アイアン評価', '前半安定度'].forEach(function(col) {
+    if (existingHeaders.indexOf(col) === -1) {
+      var nextCol = sheet.getLastColumn() + 1;
+      sheet.getRange(1, nextCol).setValue(col)
+        .setBackground('#1B5E20').setFontColor('#FFFFFF').setFontWeight('bold');
+    }
+  });
 }
 
 function createSheetIfNeeded_(ss, name, headers) {
@@ -75,9 +91,10 @@ function callAction(action, data) {
   else if (action === 'generateMenu')      return generateWeeklyPracticeMenu();
   else if (action === 'parseScreenshot')   return parseScreenshot(data.image, data.type);
   else if (action === 'getStats')          return getStats();
-  else if (action === 'getDashboardData')  return getDashboardData();
-  else if (action === 'getHabits')         return getHabits();
-  else if (action === 'saveHabit')         return saveHabit(data);
+  else if (action === 'getDashboardData')          return getDashboardData();
+  else if (action === 'getHabits')                 return getHabits();
+  else if (action === 'saveHabit')                 return saveHabit(data);
+  else if (action === 'getPracticeVsRoundSummary') return getPracticeVsRoundSummary();
   else throw new Error('Unknown action: ' + action);
 }
 
@@ -114,7 +131,10 @@ function saveRound(data) {
     data.fairway || '',
     data.gir || '',
     data.putts || '',
-    data.memo || ''
+    data.memo || '',
+    data.w58eval || '',
+    data.i7eval || '',
+    data.frontStability || ''
   ];
   sheet.appendRow(row);
 
@@ -200,9 +220,15 @@ function getRecentRoundContext_() {
   var sheet = ss.getSheetByName('ラウンド記録');
   if (!sheet || sheet.getLastRow() < 2) return 'データなし';
   var last = Math.min(sheet.getLastRow(), 6);
-  var data = sheet.getRange(2, 1, last - 1, 10).getValues();
+  var cols = Math.min(sheet.getLastColumn(), 13);
+  var data = sheet.getRange(2, 1, last - 1, cols).getValues();
   return data.map(function(r) {
-    return r[1] + ' ' + r[2] + ' スコア:' + r[3] + '(前半:' + r[4] + '/後半:' + r[5] + ') パット:' + r[8];
+    var base = r[1] + ' ' + r[2] + ' スコア:' + r[3] + '(前半:' + r[4] + '/後半:' + r[5] + ') パット:' + r[8];
+    var evals = [];
+    if (r[10]) evals.push('58度:' + r[10]);
+    if (r[11]) evals.push('7番I:' + r[11]);
+    if (r[12]) evals.push('前半安定:' + r[12]);
+    return evals.length ? base + ' [' + evals.join('/') + ']' : base;
   }).join('\n');
 }
 
@@ -321,7 +347,8 @@ function getDashboardData() {
   var rounds = [];
   if (roundSheet && roundSheet.getLastRow() > 1) {
     var rLast = Math.min(roundSheet.getLastRow(), 11);
-    var rData = roundSheet.getRange(2, 1, rLast - 1, 10).getValues();
+    var rCols = Math.min(roundSheet.getLastColumn(), 13);
+    var rData = roundSheet.getRange(2, 1, rLast - 1, rCols).getValues();
     rounds = rData.map(function(r) {
       return {
         date: fmtDate(r[1]),
@@ -329,7 +356,10 @@ function getDashboardData() {
         score: Number(r[3]) || 0,
         front: Number(r[4]) || 0,
         back: Number(r[5]) || 0,
-        putts: Number(r[8]) || 0
+        putts: Number(r[8]) || 0,
+        w58eval: String(r[10] || ''),
+        i7eval: String(r[11] || ''),
+        frontStability: String(r[12] || '')
       };
     }).reverse();
   }
@@ -437,6 +467,114 @@ function saveHabit(data) {
   var id = Utilities.getUuid();
   sheet.appendRow([id, date, data.habit||'', data.goal||'', data.method||'', data.status||'確認中', date, data.score||0]);
   return {id: id};
+}
+
+// ============================================================
+// PRACTICE VS ROUND ANALYSIS
+// ============================================================
+
+function getPracticeVsRoundSummary() {
+  var ss = SpreadsheetApp.getActiveSpreadsheet();
+  var practiceSheet = ss.getSheetByName('練習ログ');
+  var roundSheet    = ss.getSheetByName('ラウンド記録');
+
+  // 直近2週間の練習回数（対象課題別）
+  var practiceCounts = {};
+  if (practiceSheet && practiceSheet.getLastRow() > 1) {
+    var cutoff = new Date();
+    cutoff.setDate(cutoff.getDate() - 14);
+    var pData = practiceSheet.getRange(2, 1, practiceSheet.getLastRow() - 1, practiceSheet.getLastColumn()).getValues();
+    pData.forEach(function(r) {
+      var dateVal = r[0];
+      var d = dateVal instanceof Date ? dateVal : new Date(dateVal);
+      if (isNaN(d.getTime()) || d < cutoff) return;
+      // 対象課題は3列目（index 2）
+      var target = String(r[2] || 'その他');
+      practiceCounts[target] = (practiceCounts[target] || 0) + 1;
+    });
+  }
+
+  // 最新ラウンドの評価
+  var latestRoundEval = {};
+  if (roundSheet && roundSheet.getLastRow() > 1) {
+    var cols = Math.min(roundSheet.getLastColumn(), 13);
+    var lastRow = roundSheet.getRange(roundSheet.getLastRow(), 1, 1, cols).getValues()[0];
+    latestRoundEval = {
+      date:            String(lastRow[1] || ''),
+      score:           Number(lastRow[3]) || 0,
+      w58eval:         String(lastRow[10] || ''),
+      i7eval:          String(lastRow[11] || ''),
+      frontStability:  String(lastRow[12] || '')
+    };
+  }
+
+  // 課題と評価をマッピング
+  var evalMap = {
+    '58度ウェッジ安定性': latestRoundEval.w58eval,
+    '7番アイアン精度':    latestRoundEval.i7eval,
+    '前半安定スタート':   latestRoundEval.frontStability
+  };
+
+  var allTargets = Object.keys(practiceCounts);
+  Object.keys(evalMap).forEach(function(k) { if (allTargets.indexOf(k) === -1) allTargets.push(k); });
+
+  var rows = allTargets.map(function(t) {
+    return {
+      target:      t,
+      count:       practiceCounts[t] || 0,
+      latestEval:  evalMap[t] || '-'
+    };
+  });
+
+  return { rows: rows, latestRound: latestRoundEval };
+}
+
+function showPracticeVsRoundAnalysis() {
+  var summary = getPracticeVsRoundSummary();
+  var rows = summary.rows;
+  var lr   = summary.latestRound;
+
+  var rowsHtml = rows.map(function(r) {
+    var evalColor = r.latestEval.indexOf('◎') !== -1 ? '#2e7d32'
+                  : r.latestEval.indexOf('○') !== -1 ? '#1565c0'
+                  : r.latestEval.indexOf('✕') !== -1 ? '#c62828' : '#555';
+    return '<tr><td>' + r.target + '</td>'
+         + '<td style="text-align:center">' + r.count + '回</td>'
+         + '<td style="text-align:center;color:' + evalColor + ';font-weight:bold">' + r.latestEval + '</td></tr>';
+  }).join('');
+
+  var roundInfo = lr.date
+    ? '<p style="font-size:12px;color:#666;margin:0 0 12px">最新ラウンド: ' + lr.date + ' スコア ' + lr.score + '</p>'
+    : '<p style="font-size:12px;color:#aaa;margin:0 0 12px">ラウンド記録なし</p>';
+
+  var html = HtmlService.createHtmlOutput(`
+<!DOCTYPE html>
+<html>
+<head>
+  <base target="_top">
+  <style>
+    body { font-family: Arial, sans-serif; padding: 18px; font-size: 14px; color: #333; }
+    h3 { margin: 0 0 8px; font-size: 15px; color: #4a86e8; }
+    table { width: 100%; border-collapse: collapse; }
+    th { background: #4a86e8; color: #fff; padding: 7px 10px; font-size: 12px; }
+    td { padding: 7px 10px; border-bottom: 1px solid #e0e0e0; font-size: 13px; }
+    tr:last-child td { border-bottom: none; }
+    .btn-close { margin-top: 16px; width: 100%; padding: 9px; background: #e0e0e0;
+      border: none; border-radius: 4px; cursor: pointer; font-size: 14px; font-weight: bold; color: #555; }
+  </style>
+</head>
+<body>
+  <h3>課題別傾向サマリー</h3>
+  ${roundInfo}
+  <table>
+    <thead><tr><th>対象課題</th><th>直近2週練習</th><th>最新ラウンド評価</th></tr></thead>
+    <tbody>${rowsHtml}</tbody>
+  </table>
+  <button class="btn-close" onclick="google.script.host.close()">閉じる</button>
+</body>
+</html>
+`).setWidth(420).setHeight(Math.min(120 + rows.length * 40, 480));
+  SpreadsheetApp.getUi().showModalDialog(html, '課題別傾向サマリー');
 }
 
 // ============================================================
